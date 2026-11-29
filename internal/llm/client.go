@@ -14,7 +14,10 @@ import (
 	"time"
 )
 
-const chatMaxRetries = 3
+const (
+	chatMaxRetries = 3
+	userAgent      = "quikagent"
+)
 
 // Backoff bases. HTTP 429/5xx use the longer base (origin-down 502).
 // Tests may shrink these so retries stay fast.
@@ -80,6 +83,7 @@ func (c *Client) ListModels(ctx context.Context) ([]string, error) {
 		return nil, err
 	}
 	req.Header.Set("Authorization", "Bearer "+c.apiKey)
+	req.Header.Set("User-Agent", userAgent)
 	res, err := c.http.Do(req)
 	if err != nil {
 		return nil, err
@@ -155,6 +159,7 @@ func (c *Client) ChatAs(ctx context.Context, model string, messages []Message, t
 		}
 		req.Header.Set("Authorization", "Bearer "+c.apiKey)
 		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("User-Agent", userAgent)
 
 		res, err = c.http.Do(req)
 		if err != nil {

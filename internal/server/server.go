@@ -417,7 +417,8 @@ func (s *Server) handleSessionResume(w http.ResponseWriter, r *http.Request) {
 	s.busy = false
 	if err != nil {
 		s.mu.Unlock()
-		http.Error(w, err.Error(), http.StatusNotFound)
+		log.Printf("quikagent: load session: %v", err)
+		http.Error(w, "failed to load session", http.StatusNotFound)
 		return
 	}
 	if s.turnCancel != nil {
@@ -446,7 +447,8 @@ func (s *Server) handleSessionNew(w http.ResponseWriter, r *http.Request) {
 	s.busy = false
 	if err != nil {
 		s.mu.Unlock()
-		http.Error(w, err.Error(), http.StatusInternalServerError)
+		log.Printf("quikagent: create session: %v", err)
+		http.Error(w, "failed to create session", http.StatusInternalServerError)
 		return
 	}
 	if s.turnCancel != nil {
@@ -484,7 +486,8 @@ func (s *Server) applySessionLocked(sess *session.Session) {
 func (s *Server) handleSessions(w http.ResponseWriter, _ *http.Request) {
 	infos, err := session.List()
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
+		log.Printf("quikagent: list sessions: %v", err)
+		http.Error(w, "failed to list sessions", http.StatusInternalServerError)
 		return
 	}
 	type row struct {
