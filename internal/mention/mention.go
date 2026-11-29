@@ -6,10 +6,10 @@ import (
 	"context"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 
+	"quikagent/internal/gitrun"
 	"quikagent/internal/text"
 )
 
@@ -107,7 +107,7 @@ func expandGit(ctx context.Context, workdir string) (string, bool) {
 	if err != nil {
 		return "", false
 	}
-	diff, err := gitOutput(ctx, workdir, "diff", "--stat")
+	diff, err := gitOutput(ctx, workdir, "diff", "--stat", "--no-textconv", "--no-ext-diff")
 	if err != nil {
 		return "", false
 	}
@@ -119,8 +119,7 @@ func expandGit(ctx context.Context, workdir string) (string, bool) {
 }
 
 func gitOutput(ctx context.Context, workdir string, args ...string) (string, error) {
-	cmd := exec.CommandContext(ctx, "git", args...)
-	cmd.Dir = workdir
+	cmd := gitrun.Command(ctx, workdir, args...)
 	out, err := cmd.Output()
 	if err != nil {
 		return "", fmt.Errorf("git %s: %w", strings.Join(args, " "), err)

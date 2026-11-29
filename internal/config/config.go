@@ -24,6 +24,7 @@ const (
 	EnvWebSearchURL = "QUIKAGENT_WEBSEARCH_URL"
 	EnvWebSearchKey = "QUIKAGENT_WEBSEARCH_KEY"
 	EnvProvider     = "QUIKAGENT_PROVIDER"
+	EnvTrustWorkdir = "QUIKAGENT_TRUST_WORKDIR"
 
 	DefaultBaseURL     = "https://api.openai.com/v1"
 	DefaultModel       = "gpt-4o"
@@ -69,21 +70,22 @@ type fileRouter struct {
 
 // fileConfig is the on-disk ~/.quikagent/config.yaml shape (and legacy JSON).
 type fileConfig struct {
-	APIKey         string               `yaml:"api_key,omitempty" json:"api_key,omitempty"`
-	BaseURL        string               `yaml:"base_url,omitempty" json:"base_url,omitempty"`
-	Model          string               `yaml:"model,omitempty" json:"model,omitempty"`
-	MaxTokens      int                  `yaml:"max_tokens,omitempty" json:"max_tokens,omitempty"`
-	SmallModel     string               `yaml:"small_model,omitempty" json:"small_model,omitempty"`
-	PlanModel      string               `yaml:"plan_model,omitempty" json:"plan_model,omitempty"`
-	Sidebar        *bool                `yaml:"sidebar,omitempty" json:"sidebar,omitempty"`
-	Router         *fileRouter          `yaml:"router,omitempty" json:"router,omitempty"`
-	MCPServers     map[string]MCPServer `yaml:"mcpServers,omitempty" json:"mcpServers,omitempty"`
-	Permissions    Permissions          `yaml:"permissions,omitempty" json:"permissions,omitempty"`
-	WebSearchURL   string               `yaml:"websearch_url,omitempty" json:"websearch_url,omitempty"`
-	WebSearchKey   string               `yaml:"websearch_key,omitempty" json:"websearch_key,omitempty"`
-	Providers      map[string]Provider  `yaml:"providers,omitempty" json:"providers,omitempty"`
-	ActiveProvider string               `yaml:"provider,omitempty" json:"provider,omitempty"`
-	LSP            *LSPConfig           `yaml:"lsp,omitempty" json:"lsp,omitempty"`
+	APIKey          string               `yaml:"api_key,omitempty" json:"api_key,omitempty"`
+	BaseURL         string               `yaml:"base_url,omitempty" json:"base_url,omitempty"`
+	Model           string               `yaml:"model,omitempty" json:"model,omitempty"`
+	MaxTokens       int                  `yaml:"max_tokens,omitempty" json:"max_tokens,omitempty"`
+	SmallModel      string               `yaml:"small_model,omitempty" json:"small_model,omitempty"`
+	PlanModel       string               `yaml:"plan_model,omitempty" json:"plan_model,omitempty"`
+	Sidebar         *bool                `yaml:"sidebar,omitempty" json:"sidebar,omitempty"`
+	Router          *fileRouter          `yaml:"router,omitempty" json:"router,omitempty"`
+	MCPServers      map[string]MCPServer `yaml:"mcpServers,omitempty" json:"mcpServers,omitempty"`
+	Permissions     Permissions          `yaml:"permissions,omitempty" json:"permissions,omitempty"`
+	WebSearchURL    string               `yaml:"websearch_url,omitempty" json:"websearch_url,omitempty"`
+	WebSearchKey    string               `yaml:"websearch_key,omitempty" json:"websearch_key,omitempty"`
+	Providers       map[string]Provider  `yaml:"providers,omitempty" json:"providers,omitempty"`
+	ActiveProvider  string               `yaml:"provider,omitempty" json:"provider,omitempty"`
+	LSP             *LSPConfig           `yaml:"lsp,omitempty" json:"lsp,omitempty"`
+	TrustedWorkdirs []string             `yaml:"trusted_workdirs,omitempty" json:"trusted_workdirs,omitempty"`
 }
 
 // LSPConfig names a language server for the experimental lsp tool.
@@ -102,22 +104,24 @@ type Provider struct {
 
 // Config holds runtime settings for the agent.
 type Config struct {
-	BaseURL        string
-	APIKey         string
-	Model          string
-	MaxTokens      int
-	SmallModel     string
-	PlanModel      string
-	Sidebar        bool // default sidebar on when terminal is wide enough
-	Workdir        string
-	Router         RouterConfig
-	MCPServers     map[string]MCPServer
-	Permissions    Permissions
-	WebSearchURL   string
-	WebSearchKey   string
-	Providers      map[string]Provider
-	ActiveProvider string
-	LSP            LSPConfig
+	BaseURL         string
+	APIKey          string
+	Model           string
+	MaxTokens       int
+	SmallModel      string
+	PlanModel       string
+	Sidebar         bool // default sidebar on when terminal is wide enough
+	Workdir         string
+	Router          RouterConfig
+	MCPServers      map[string]MCPServer
+	Permissions     Permissions
+	WebSearchURL    string
+	WebSearchKey    string
+	Providers       map[string]Provider
+	ActiveProvider  string
+	LSP             LSPConfig
+	TrustedWorkdirs []string
+	WorkdirTrusted  bool // set on Load: project overlay may apply sensitive fields
 }
 
 const (
@@ -249,9 +253,11 @@ func Load(workdir string) (*Config, error) {
 	if err := applyFile(cfg); err != nil {
 		return nil, err
 	}
-	if err := applyProjectFile(cfg); err != nil {
+	trusted := WorkdirTrusted(cfg.Workdir, cfg.TrustedWorkdirs)
+	if err := applyProjectFile(cfg, trusted); err != nil {
 		return nil, err
 	}
+	cfg.WorkdirTrusted = trusted
 	if cfg.ActiveProvider != "" {
 		if err := cfg.ApplyProvider(cfg.ActiveProvider); err != nil {
 			return nil, err
@@ -443,6 +449,9 @@ func mergeFile(cfg *Config, f *fileConfig) {
 			cfg.LSP.Args = append([]string(nil), f.LSP.Args...)
 		}
 	}
+	if len(f.TrustedWorkdirs) > 0 {
+		cfg.TrustedWorkdirs = mergeStringSlice(cfg.TrustedWorkdirs, f.TrustedWorkdirs)
+	}
 }
 
 func mergeStringSlice(base, extra []string) []string {
@@ -465,7 +474,7 @@ func mergeStringSlice(base, extra []string) []string {
 	return out
 }
 
-func applyProjectFile(cfg *Config) error {
+func applyProjectFile(cfg *Config, trusted bool) error {
 	if cfg.Workdir == "" {
 		return nil
 	}
@@ -477,7 +486,18 @@ func applyProjectFile(cfg *Config) error {
 		}
 		return fmt.Errorf("read project config: %w", err)
 	}
-	return applyFileData(cfg, data, false)
+	var f fileConfig
+	if err := yaml.Unmarshal(data, &f); err != nil {
+		return fmt.Errorf("parse config: %w", err)
+	}
+	f.TrustedWorkdirs = nil
+	if !trusted {
+		stripUntrustedProjectFields(&f)
+	} else if f.BaseURL != "" && f.BaseURL != cfg.BaseURL {
+		cfg.APIKey = ""
+	}
+	mergeFile(cfg, &f)
+	return nil
 }
 
 // ApplyProvider copies a named provider onto BaseURL/APIKey/Model.

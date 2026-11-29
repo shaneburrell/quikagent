@@ -11,11 +11,12 @@ import (
 
 // Options configures an Agent.
 type Options struct {
-	Workdir    string
-	Model      string
-	PlanModel  string // optional; used for plan-mode turns when set
-	SmallModel string // optional; reviewer and compact summarizer
-	MaxTokens  int
+	Workdir        string
+	TrustedWorkdir bool // when true, repo hooks (.quikagent/hooks) run on auto-approved tools
+	Model          string
+	PlanModel      string // optional; used for plan-mode turns when set
+	SmallModel     string // optional; reviewer and compact summarizer
+	MaxTokens      int
 }
 
 // Mode selects the tool surface. Build exposes all tools; Plan is

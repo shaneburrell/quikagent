@@ -6,12 +6,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"os"
 	"os/exec"
 	"strings"
 	"time"
 
 	"quikagent/internal/llm"
+	"quikagent/internal/shellenv"
 )
 
 const (
@@ -57,7 +57,7 @@ func (b *bashTool) Run(ctx context.Context, args json.RawMessage) (string, error
 
 	cmd := exec.CommandContext(runCtx, "bash", "-c", a.Command)
 	cmd.Dir = b.workdir
-	cmd.Env = scrubBashEnv()
+	cmd.Env = shellenv.Scrub()
 	var out bytes.Buffer
 	cmd.Stdout = &out
 	cmd.Stderr = &out
@@ -175,27 +175,5 @@ func inPlaceEditorLooksMutating(cmd string) bool {
 	return false
 }
 
-// scrubBashEnv keeps a minimal environment and strips secrets.
-func scrubBashEnv() []string {
-	allow := map[string]bool{
-		"PATH": true, "HOME": true, "USER": true, "LOGNAME": true,
-		"LANG": true, "LC_ALL": true, "LC_CTYPE": true, "TERM": true,
-		"TMPDIR": true, "TMP": true, "TEMP": true, "PWD": true,
-		"GOPATH": true, "GOROOT": true, "GOTOOLCHAIN": true,
-	}
-	var out []string
-	for _, e := range os.Environ() {
-		k, _, _ := strings.Cut(e, "=")
-		uk := strings.ToUpper(k)
-		if strings.HasPrefix(uk, "QUIKAGENT_") {
-			continue
-		}
-		if strings.Contains(uk, "API_KEY") || strings.Contains(uk, "SECRET") || strings.Contains(uk, "TOKEN") || strings.Contains(uk, "PASSWORD") {
-			continue
-		}
-		if allow[k] || strings.HasPrefix(k, "LC_") {
-			out = append(out, e)
-		}
-	}
-	return out
-}
+// ScrubBashEnv keeps a minimal environment and strips secrets.
+func ScrubBashEnv() []string { return shellenv.Scrub() }

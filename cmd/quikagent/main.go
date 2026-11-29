@@ -198,11 +198,12 @@ func run(o cliOpts) error {
 
 	client := llm.New(cfg.BaseURL, cfg.APIKey, cfg.Model)
 	ag := agent.New(client, registry, agent.Options{
-		Workdir:    workdir,
-		Model:      cfg.Model,
-		PlanModel:  cfg.PlanModel,
-		SmallModel: cfg.SmallModel,
-		MaxTokens:  cfg.MaxTokens,
+		Workdir:        workdir,
+		TrustedWorkdir: cfg.WorkdirTrusted,
+		Model:          cfg.Model,
+		PlanModel:      cfg.PlanModel,
+		SmallModel:     cfg.SmallModel,
+		MaxTokens:      cfg.MaxTokens,
 	})
 
 	// Set up LLM-based summarizer for compaction
@@ -270,6 +271,7 @@ func run(o cliOpts) error {
 			return err
 		}
 		actual := ln.Addr().String()
+		srv.SetAllowedHost(actual)
 		url := "http://" + displayWebURL(actual)
 		fmt.Fprintf(os.Stderr, "quikagent web UI on %s (session %s)\n", url, sess.ID)
 		errCh := make(chan error, 1)

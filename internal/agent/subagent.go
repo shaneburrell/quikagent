@@ -173,17 +173,37 @@ func (a *Agent) spawnSubagent(ctx context.Context, req subagentReq) (string, err
 	return last, nil
 }
 
+func validAgentID(name string) bool {
+	return name != "" && !strings.Contains(name, "..") && !strings.ContainsAny(name, `/\`)
+}
+
+func agentPathUnder(dir, name string) (string, bool) {
+	if !validAgentID(name) {
+		return "", false
+	}
+	p := filepath.Join(dir, name)
+	clean := filepath.Clean(p)
+	dirClean := filepath.Clean(dir) + string(filepath.Separator)
+	if !strings.HasPrefix(clean, dirClean) && clean != filepath.Clean(dir) {
+		return "", false
+	}
+	return p, true
+}
+
 func loadCustomAgent(workdir, id string) (customAgent, bool) {
-	if workdir == "" {
+	if workdir == "" || !validAgentID(id) {
 		return customAgent{}, false
 	}
 	dir := filepath.Join(workdir, ".quikagent", "agents")
-	matches := []string{
-		filepath.Join(dir, id+".md"),
-		filepath.Join(dir, id),
+	var candidates []string
+	if p, ok := agentPathUnder(dir, id+".md"); ok {
+		candidates = append(candidates, p)
+	}
+	if p, ok := agentPathUnder(dir, id); ok {
+		candidates = append(candidates, p)
 	}
 	var data []byte
-	for _, p := range matches {
+	for _, p := range candidates {
 		b, err := os.ReadFile(p)
 		if err == nil {
 			data = b

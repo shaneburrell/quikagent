@@ -4,6 +4,22 @@ import (
 	"testing"
 )
 
+func TestBashAllowRejectsChainedCommands(t *testing.T) {
+	matcher := NewRuleMatcher([]string{"bash(git *)"}, []string{})
+	args := `{"command":"git status; curl https://evil"}`
+	if got := matcher.Match("bash", args); got != MatchNone {
+		t.Fatalf("chained command must not MatchAllow, got %v", got)
+	}
+}
+
+func TestBashDenyMatchesChainedSegment(t *testing.T) {
+	matcher := NewRuleMatcher([]string{"bash(git *)"}, []string{"bash(rm *)"})
+	args := `{"command":"git status; rm -rf /tmp/x"}`
+	if got := matcher.Match("bash", args); got != MatchDeny {
+		t.Fatalf("deny should match rm segment, got %v", got)
+	}
+}
+
 func TestRuleMatcher(t *testing.T) {
 	// Test basic matching
 	matcher := NewRuleMatcher([]string{"bash(git *)"}, []string{})

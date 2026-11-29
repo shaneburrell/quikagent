@@ -17,6 +17,30 @@ import (
 	"quikagent/internal/tools"
 )
 
+func startTestServer(t *testing.T, ag AgentRunner, sess *session.Session) (*Server, *httptest.Server) {
+	t.Helper()
+	srv := New(ag, sess)
+	ts := httptest.NewServer(srv.Handler())
+	t.Cleanup(ts.Close)
+	srv.SetAllowedHost(strings.TrimPrefix(ts.URL, "http://"))
+	return srv, ts
+}
+
+func postWeb(t *testing.T, srv *Server, ts *httptest.Server, path, body string) *http.Response {
+	t.Helper()
+	req, err := http.NewRequest(http.MethodPost, ts.URL+path, strings.NewReader(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set(webTokenHeader, srv.WebToken())
+	res, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return res
+}
+
 type fakeAgent struct {
 	mode  agent.Mode
 	allow agent.AllowFunc
@@ -87,9 +111,7 @@ func TestTurnAndSSE(t *testing.T) {
 			ev <- agent.Event{Type: agent.EventTurnDone}
 		},
 	}
-	srv := New(ag, sess)
-	ts := httptest.NewServer(srv.Handler())
-	defer ts.Close()
+	srv, ts := startTestServer(t, ag, sess)
 
 	eventsDone := make(chan string, 1)
 	go func() {
@@ -129,10 +151,7 @@ func TestTurnAndSSE(t *testing.T) {
 	}()
 
 	time.Sleep(50 * time.Millisecond)
-	res, err := http.Post(ts.URL+"/turn", "application/json", strings.NewReader(`{"prompt":"hi"}`))
-	if err != nil {
-		t.Fatal(err)
-	}
+	res := postWeb(t, srv, ts, "/turn", `{"prompt":"hi"}`)
 	res.Body.Close()
 	if res.StatusCode != http.StatusOK {
 		t.Fatalf("status = %d", res.StatusCode)
@@ -144,6 +163,23 @@ func TestTurnAndSSE(t *testing.T) {
 	}
 }
 
+func TestWebAuthRejectsMissingToken(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	sess, err := session.Create()
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, ts := startTestServer(t, &fakeAgent{}, sess)
+	res, err := http.Post(ts.URL+"/turn", "application/json", strings.NewReader(`{"prompt":"hi"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	res.Body.Close()
+	if res.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("status = %d, want 401", res.StatusCode)
+	}
+}
+
 func TestDefaultRunSyncsSessionMessages(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	sess, err := session.Create()
@@ -151,13 +187,8 @@ func TestDefaultRunSyncsSessionMessages(t *testing.T) {
 		t.Fatal(err)
 	}
 	ag := &fakeAgent{}
-	s := New(ag, sess)
-	ts := httptest.NewServer(s.Handler())
-	defer ts.Close()
-	res, err := http.Post(ts.URL+"/turn", "application/json", strings.NewReader(`{"prompt":"hi"}`))
-	if err != nil {
-		t.Fatal(err)
-	}
+	s, ts := startTestServer(t, ag, sess)
+	res := postWeb(t, s, ts, "/turn", `{"prompt":"hi"}`)
 	res.Body.Close()
 	deadline := time.Now().Add(2 * time.Second)
 	for time.Now().Before(deadline) {
@@ -211,9 +242,7 @@ func TestApproveRequiresExactID(t *testing.T) {
 			ev <- agent.Event{Type: agent.EventTurnDone}
 		},
 	}
-	srv := New(ag, sess)
-	ts := httptest.NewServer(srv.Handler())
-	defer ts.Close()
+	srv, ts := startTestServer(t, ag, sess)
 
 	events := make(chan string, 1)
 	go func() {
@@ -247,7 +276,7 @@ func TestApproveRequiresExactID(t *testing.T) {
 		}
 	}()
 	time.Sleep(50 * time.Millisecond)
-	http.Post(ts.URL+"/turn", "application/json", strings.NewReader(`{"prompt":"w"}`))
+	postWeb(t, srv, ts, "/turn", `{"prompt":"w"}`).Body.Close()
 	payload := <-events
 	id := ""
 	for _, line := range strings.Split(payload, "\n") {
@@ -268,20 +297,13 @@ func TestApproveRequiresExactID(t *testing.T) {
 	if id == "" {
 		t.Fatalf("no approve id in %q", payload)
 	}
-	res, err := http.Post(ts.URL+"/approve", "application/json", strings.NewReader(`{"allow":true}`))
-	if err != nil {
-		t.Fatal(err)
-	}
+	res := postWeb(t, srv, ts, "/approve", `{"allow":true}`)
 	res.Body.Close()
 	if res.StatusCode != http.StatusConflict {
 		t.Fatalf("empty id status = %d want 409", res.StatusCode)
 	}
 	// Unblock the turn.
-	ares, err := http.Post(ts.URL+"/approve", "application/json",
-		strings.NewReader(fmt.Sprintf(`{"id":%q,"allow":false}`, id)))
-	if err != nil {
-		t.Fatal(err)
-	}
+	ares := postWeb(t, srv, ts, "/approve", fmt.Sprintf(`{"id":%q,"allow":false}`, id))
 	ares.Body.Close()
 	<-done
 }
@@ -304,9 +326,7 @@ func TestApproveDenyMessageUsesToolName(t *testing.T) {
 			ev <- agent.Event{Type: agent.EventTurnDone}
 		},
 	}
-	srv := New(ag, sess)
-	ts := httptest.NewServer(srv.Handler())
-	defer ts.Close()
+	srv, ts := startTestServer(t, ag, sess)
 
 	events := make(chan string, 1)
 	go func() {
@@ -341,11 +361,7 @@ func TestApproveDenyMessageUsesToolName(t *testing.T) {
 	}()
 	time.Sleep(50 * time.Millisecond)
 
-	res, err := http.Post(ts.URL+"/turn", "application/json", strings.NewReader(`{"prompt":"write"}`))
-	if err != nil {
-		t.Fatal(err)
-	}
-	res.Body.Close()
+	postWeb(t, srv, ts, "/turn", `{"prompt":"write"}`).Body.Close()
 
 	payload := <-events
 	id := ""
@@ -367,21 +383,17 @@ func TestApproveDenyMessageUsesToolName(t *testing.T) {
 	if id == "" {
 		t.Fatalf("no approve id in %q", payload)
 	}
-	ares, err := http.Post(ts.URL+"/approve", "application/json",
-		strings.NewReader(fmt.Sprintf(`{"id":%q,"allow":false}`, id)))
-	if err != nil {
-		t.Fatal(err)
-	}
+	ares := postWeb(t, srv, ts, "/approve", fmt.Sprintf(`{"id":%q,"allow":false}`, id))
 	ares.Body.Close()
 	if ares.StatusCode != http.StatusNoContent {
 		t.Fatalf("approve status = %d", ares.StatusCode)
 	}
-	err = <-denied
-	if err == nil || !strings.Contains(err.Error(), "user denied write") {
-		t.Fatalf("deny error = %v", err)
+	denyErr := <-denied
+	if denyErr == nil || !strings.Contains(denyErr.Error(), "user denied write") {
+		t.Fatalf("deny error = %v", denyErr)
 	}
-	if strings.Contains(err.Error(), "bash command") {
-		t.Fatalf("deny still uses bash wording: %v", err)
+	if strings.Contains(denyErr.Error(), "bash command") {
+		t.Fatalf("deny still uses bash wording: %v", denyErr)
 	}
 }
 
@@ -587,14 +599,9 @@ func TestSessionNewAndResume(t *testing.T) {
 		t.Fatal(err)
 	}
 	ag := &fakeAgent{}
-	s := New(ag, sess)
-	ts := httptest.NewServer(s.Handler())
-	defer ts.Close()
+	s, ts := startTestServer(t, ag, sess)
 
-	res, err := http.Post(ts.URL+"/session/new", "application/json", strings.NewReader(`{}`))
-	if err != nil {
-		t.Fatal(err)
-	}
+	res := postWeb(t, s, ts, "/session/new", `{}`)
 	res.Body.Close()
 	if res.StatusCode != http.StatusOK {
 		t.Fatalf("new status = %d", res.StatusCode)
@@ -606,11 +613,7 @@ func TestSessionNewAndResume(t *testing.T) {
 		t.Fatalf("history = %+v", ag.msgs)
 	}
 
-	res, err = http.Post(ts.URL+"/session/resume", "application/json",
-		strings.NewReader(fmt.Sprintf(`{"id":%q}`, sess.ID)))
-	if err != nil {
-		t.Fatal(err)
-	}
+	res = postWeb(t, s, ts, "/session/resume", fmt.Sprintf(`{"id":%q}`, sess.ID))
 	res.Body.Close()
 	if res.StatusCode != http.StatusOK {
 		t.Fatalf("resume status = %d", res.StatusCode)
@@ -638,14 +641,9 @@ func TestResumeWhileBusy409(t *testing.T) {
 		},
 		msgs: []llm.Message{{Role: llm.RoleUser, Content: "live"}},
 	}
-	s := New(ag, sess)
-	ts := httptest.NewServer(s.Handler())
-	defer ts.Close()
+	s, ts := startTestServer(t, ag, sess)
 
-	res, err := http.Post(ts.URL+"/turn", "application/json", strings.NewReader(`{"prompt":"hi"}`))
-	if err != nil {
-		t.Fatal(err)
-	}
+	res := postWeb(t, s, ts, "/turn", `{"prompt":"hi"}`)
 	res.Body.Close()
 	if res.StatusCode != http.StatusOK {
 		t.Fatalf("turn status = %d", res.StatusCode)
@@ -655,11 +653,7 @@ func TestResumeWhileBusy409(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	res, err = http.Post(ts.URL+"/session/resume", "application/json",
-		strings.NewReader(fmt.Sprintf(`{"id":%q}`, other.ID)))
-	if err != nil {
-		t.Fatal(err)
-	}
+	res = postWeb(t, s, ts, "/session/resume", fmt.Sprintf(`{"id":%q}`, other.ID))
 	res.Body.Close()
 	if res.StatusCode != http.StatusConflict {
 		t.Fatalf("resume status = %d want 409", res.StatusCode)
@@ -679,17 +673,12 @@ func TestSessionSwitchClearsAlwaysAllowAndCompacted(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	s := New(&fakeAgent{}, sess)
+	s, ts := startTestServer(t, &fakeAgent{}, sess)
 	s.alwaysAllow["write"] = true
 	s.todos = []tools.TodoItem{{Content: "old"}}
 	s.compacted.Store(true)
 
-	ts := httptest.NewServer(s.Handler())
-	defer ts.Close()
-	res, err := http.Post(ts.URL+"/session/new", "application/json", strings.NewReader(`{}`))
-	if err != nil {
-		t.Fatal(err)
-	}
+	res := postWeb(t, s, ts, "/session/new", `{}`)
 	res.Body.Close()
 	if res.StatusCode != http.StatusOK {
 		t.Fatalf("status = %d", res.StatusCode)
@@ -763,18 +752,10 @@ func TestModeWhileBusyOK(t *testing.T) {
 			ev <- agent.Event{Type: agent.EventTurnDone}
 		},
 	}
-	s := New(ag, sess)
-	ts := httptest.NewServer(s.Handler())
-	defer ts.Close()
-	res, err := http.Post(ts.URL+"/turn", "application/json", strings.NewReader(`{"prompt":"hi"}`))
-	if err != nil {
-		t.Fatal(err)
-	}
+	s, ts := startTestServer(t, ag, sess)
+	res := postWeb(t, s, ts, "/turn", `{"prompt":"hi"}`)
 	res.Body.Close()
-	res, err = http.Post(ts.URL+"/mode", "application/json", strings.NewReader(`{"mode":"plan"}`))
-	if err != nil {
-		t.Fatal(err)
-	}
+	res = postWeb(t, s, ts, "/mode", `{"mode":"plan"}`)
 	res.Body.Close()
 	if res.StatusCode != http.StatusOK {
 		t.Fatalf("mode status = %d", res.StatusCode)

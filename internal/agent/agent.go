@@ -816,15 +816,17 @@ func (a *Agent) runTool(ctx context.Context, tc llm.ToolCall, ev chan<- Event, s
 			return "Error: tool denied: " + err.Error()
 		}
 	}
-	if err := hooks.Pre(ctx, a.opts.Workdir, tc.Name, tc.Arguments); err != nil {
-		if hooks.IsDenied(err) {
-			rec.Outcome = "denied_hook"
+	if a.opts.TrustedWorkdir {
+		if err := hooks.Pre(ctx, a.opts.Workdir, tc.Name, tc.Arguments); err != nil {
+			if hooks.IsDenied(err) {
+				rec.Outcome = "denied_hook"
+				rec.Err = clip(err.Error(), 200)
+				return "Error: tool denied: " + err.Error()
+			}
+			rec.Outcome = "error"
 			rec.Err = clip(err.Error(), 200)
-			return "Error: tool denied: " + err.Error()
+			return "Error: hook failed: " + err.Error()
 		}
-		rec.Outcome = "error"
-		rec.Err = clip(err.Error(), 200)
-		return "Error: hook failed: " + err.Error()
 	}
 	out, err := tool.Run(ctx, json.RawMessage(tc.Arguments))
 	if err != nil {
@@ -832,7 +834,9 @@ func (a *Agent) runTool(ctx context.Context, tc llm.ToolCall, ev chan<- Event, s
 		rec.Err = clip(err.Error(), 200)
 		out = "Error: " + err.Error()
 	}
-	hooks.Post(ctx, a.opts.Workdir, tc.Name, tc.Arguments, out)
+	if a.opts.TrustedWorkdir {
+		hooks.Post(ctx, a.opts.Workdir, tc.Name, tc.Arguments, out)
+	}
 	if err != nil {
 		return out
 	}

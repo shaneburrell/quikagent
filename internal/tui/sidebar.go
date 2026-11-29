@@ -4,11 +4,11 @@ import (
 	"bytes"
 	"context"
 	"fmt"
-	"os/exec"
 	"sort"
 	"strings"
 	"time"
 
+	"quikagent/internal/gitrun"
 	"quikagent/internal/session"
 	"quikagent/internal/tools"
 )
@@ -258,8 +258,7 @@ func padSide(s string, width int) string {
 func FetchGitStatus(workdir string) []string {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, "git", "status", "--short")
-	cmd.Dir = workdir
+	cmd := gitrun.Command(ctx, workdir, "status", "--short")
 	var out bytes.Buffer
 	cmd.Stdout = &out
 	if err := cmd.Run(); err != nil {

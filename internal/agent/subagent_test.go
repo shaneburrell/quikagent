@@ -77,6 +77,16 @@ func TestUnknownSubagent(t *testing.T) {
 	}
 }
 
+func TestLoadCustomAgentRejectsPathEscape(t *testing.T) {
+	dir := t.TempDir()
+	if _, ok := loadCustomAgent(dir, "../../../etc/passwd"); ok {
+		t.Fatal("expected path escape rejected")
+	}
+	if _, ok := loadCustomAgent(dir, "good/bad"); ok {
+		t.Fatal("expected slash in id rejected")
+	}
+}
+
 func TestCustomAgentFrontmatter(t *testing.T) {
 	dir := t.TempDir()
 	ad := filepath.Join(dir, ".quikagent", "agents")

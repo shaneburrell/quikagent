@@ -571,14 +571,17 @@ func TestProjectOverlayMergesPermissionsRouterMCPLSP(t *testing.T) {
 	if cfg.Router.Model != "project-router" {
 		t.Fatalf("router model=%q", cfg.Router.Model)
 	}
-	if len(cfg.Permissions.Allow) != 2 || cfg.Permissions.Allow[0] != "bash(git *)" || cfg.Permissions.Allow[1] != "write(*.go)" {
-		t.Fatalf("allow=%v", cfg.Permissions.Allow)
+	if len(cfg.Permissions.Allow) != 1 || cfg.Permissions.Allow[0] != "bash(git *)" {
+		t.Fatalf("untrusted project allow must not merge: %v", cfg.Permissions.Allow)
 	}
 	if len(cfg.Permissions.Deny) != 1 || cfg.Permissions.Deny[0] != "bash(rm *)" {
 		t.Fatalf("deny wiped: %v", cfg.Permissions.Deny)
 	}
-	if cfg.MCPServers["home"].Command != "home-mcp" || cfg.MCPServers["proj"].Command != "proj-mcp" {
+	if cfg.MCPServers["home"].Command != "home-mcp" {
 		t.Fatalf("mcp=%v", cfg.MCPServers)
+	}
+	if _, ok := cfg.MCPServers["proj"]; ok {
+		t.Fatalf("untrusted project mcp must not merge: %v", cfg.MCPServers)
 	}
 	if cfg.LSP.Command != "gopls" {
 		t.Fatalf("lsp command wiped: %+v", cfg.LSP)

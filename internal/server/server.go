@@ -3,11 +3,14 @@ package server
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"html"
 	"log"
 	"net/http"
+	"net/url"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -75,10 +78,17 @@ type Server struct {
 	// Set from the agent goroutine when Compact() rewrote history;
 	// syncSession replaces the session instead of appending.
 	compacted atomic.Bool
+
+	webToken    string
+	allowedHost string // expected http.Request.Host (set after listen)
 }
+
+const webTokenHeader = "X-Quikagent-Token"
 
 // New builds an HTTP handler for the given agent and session.
 func New(ag AgentRunner, sess *session.Session) *Server {
+	var tok [24]byte
+	_, _ = rand.Read(tok[:])
 	s := &Server{
 		agent:       ag,
 		sess:        sess,
@@ -86,6 +96,7 @@ func New(ag AgentRunner, sess *session.Session) *Server {
 		subscribers: map[chan []byte]struct{}{},
 		pendingBase: len(sess.Messages()),
 		alwaysAllow: map[string]bool{},
+		webToken:    hex.EncodeToString(tok[:]),
 	}
 	ag.SetAllowTool(s.allowTool)
 	ag.SetQuestionAsk(s.askQuestion)
@@ -93,15 +104,15 @@ func New(ag AgentRunner, sess *session.Session) *Server {
 	bindSessionTrace(ag, sess, "web")
 	s.mux.HandleFunc("GET /", s.handleIndex)
 	s.mux.HandleFunc("GET /events", s.handleEvents)
-	s.mux.HandleFunc("POST /turn", s.handleTurn)
-	s.mux.HandleFunc("POST /cancel", s.handleCancel)
-	s.mux.HandleFunc("POST /mode", s.handleMode)
-	s.mux.HandleFunc("POST /approve", s.handleApprove)
-	s.mux.HandleFunc("POST /answer", s.handleAnswer)
+	s.mux.HandleFunc("POST /turn", s.guardMutating(s.handleTurn))
+	s.mux.HandleFunc("POST /cancel", s.guardMutating(s.handleCancel))
+	s.mux.HandleFunc("POST /mode", s.guardMutating(s.handleMode))
+	s.mux.HandleFunc("POST /approve", s.guardMutating(s.handleApprove))
+	s.mux.HandleFunc("POST /answer", s.guardMutating(s.handleAnswer))
 	s.mux.HandleFunc("GET /sessions", s.handleSessions)
 	s.mux.HandleFunc("GET /api/state", s.handleState)
-	s.mux.HandleFunc("POST /session/resume", s.handleSessionResume)
-	s.mux.HandleFunc("POST /session/new", s.handleSessionNew)
+	s.mux.HandleFunc("POST /session/resume", s.guardMutating(s.handleSessionResume))
+	s.mux.HandleFunc("POST /session/new", s.guardMutating(s.handleSessionNew))
 	s.mux.HandleFunc("GET /health", func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write([]byte("ok"))
@@ -124,6 +135,50 @@ func (s *Server) SetPermissions(allow, deny []string) {
 	s.permAllow = append([]string(nil), allow...)
 	s.permDeny = append([]string(nil), deny...)
 	s.mu.Unlock()
+}
+
+// WebToken returns the per-process token required on mutating HTTP routes.
+func (s *Server) WebToken() string { return s.webToken }
+
+// SetAllowedHost sets the expected Request.Host (e.g. 127.0.0.1:8080 after listen).
+func (s *Server) SetAllowedHost(host string) { s.allowedHost = host }
+
+func (s *Server) guardMutating(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if !s.checkWebAuth(w, r) {
+			return
+		}
+		next(w, r)
+	}
+}
+
+func (s *Server) checkWebAuth(w http.ResponseWriter, r *http.Request) bool {
+	if s.allowedHost != "" && r.Host != s.allowedHost {
+		http.Error(w, "forbidden host", http.StatusForbidden)
+		return false
+	}
+	if tok := strings.TrimSpace(r.Header.Get(webTokenHeader)); tok == "" || tok != s.webToken {
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		return false
+	}
+	if origin := strings.TrimSpace(r.Header.Get("Origin")); origin != "" {
+		ok := false
+		if s.allowedHost != "" {
+			for _, scheme := range []string{"http", "https"} {
+				if origin == scheme+"://"+s.allowedHost {
+					ok = true
+					break
+				}
+			}
+		} else if u, err := url.Parse(origin); err == nil && u.Host == r.Host {
+			ok = true
+		}
+		if !ok {
+			http.Error(w, "forbidden origin", http.StatusForbidden)
+			return false
+		}
+	}
+	return true
 }
 
 func (s *Server) allowTool(ctx context.Context, name, args string) error {
@@ -692,6 +747,7 @@ func (s *Server) handleIndex(w http.ResponseWriter, _ *http.Request) {
 	s.mu.Unlock()
 	page := strings.ReplaceAll(indexHTML, "{{SESSION}}", html.EscapeString(id))
 	page = strings.ReplaceAll(page, "{{ROUTE}}", html.EscapeString(route))
+	page = strings.ReplaceAll(page, "{{WEB_TOKEN}}", html.EscapeString(s.webToken))
 	_, _ = w.Write([]byte(page))
 }
 
@@ -794,8 +850,9 @@ function appendDelta(kind, text) {
 function disableCard(d) {
   d.querySelectorAll('button,input').forEach(el => { el.disabled = true; });
 }
+const webToken = "{{WEB_TOKEN}}";
 function postJSON(url, body) {
-  return fetch(url, {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify(body)});
+  return fetch(url, {method:'POST', headers:{'Content-Type':'application/json', 'X-Quikagent-Token': webToken}, body: JSON.stringify(body)});
 }
 function argSummary(raw) {
   try {
@@ -966,7 +1023,7 @@ document.getElementById('f').onsubmit = async (ev) => {
   const prompt = document.getElementById('prompt').value.trim();
   if (!prompt || busy) return;
   setBusy(true);
-  const res = await fetch('/turn', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({prompt}) });
+  const res = await postJSON('/turn', {prompt});
   if (!res.ok) {
     setBusy(false);
     append('err', res.status === 409 ? 'turn already in progress' : '✗ turn rejected (' + res.status + ')');
@@ -979,7 +1036,7 @@ document.getElementById('mode').onclick = async () => {
   const prev = mode;
   const next = mode === 'build' ? 'plan' : 'build';
   document.getElementById('mode').textContent = 'mode: ' + next;
-  const res = await fetch('/mode', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({mode: next}) });
+  const res = await postJSON('/mode', {mode: next});
   if (!res.ok) {
     mode = prev;
     document.getElementById('mode').textContent = 'mode: ' + prev;
@@ -988,7 +1045,7 @@ document.getElementById('mode').onclick = async () => {
   }
   mode = next;
 };
-document.getElementById('cancel').onclick = () => fetch('/cancel', { method: 'POST' });
+document.getElementById('cancel').onclick = () => postJSON('/cancel', {});
 fetch('/api/state').then(r => r.json()).then(st => {
   if (st.mode) { mode = st.mode; document.getElementById('mode').textContent = 'mode: ' + mode; }
   setBusy(!!st.busy);

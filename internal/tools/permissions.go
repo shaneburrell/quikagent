@@ -54,6 +54,7 @@ func NewRuleMatcher(allow, deny []string) *RuleMatcher {
 // Match checks if a tool call matches the rules.
 func (m *RuleMatcher) Match(toolName, args string) MatchVerdict {
 	targets := permissionTargets(toolName, args)
+	bashChained := toolName == "bash" && bashHasShellChains(bashCommandFromArgs(args))
 
 	// Check deny rules first (deny wins)
 	denyPatterns, hasDeny := m.deny[toolName]
@@ -70,7 +71,7 @@ func (m *RuleMatcher) Match(toolName, args string) MatchVerdict {
 	// Allow only when every target matches at least one allow pattern.
 	// A multi-file apply_patch must not auto-allow just because one path matches.
 	allowPatterns, hasAllow := m.allow[toolName]
-	if hasAllow && len(targets) > 0 {
+	if hasAllow && len(targets) > 0 && !bashChained {
 		allAllowed := true
 		for _, target := range targets {
 			matched := false
@@ -142,7 +143,96 @@ func permissionTargets(toolName, args string) []string {
 			return paths
 		}
 	}
+	if toolName == "bash" {
+		cmd := bashCommandFromArgs(args)
+		if cmd == "" {
+			return []string{args}
+		}
+		return bashPermissionTargets(cmd)
+	}
 	return []string{toolTarget(toolName, args)}
+}
+
+var bashChainRE = regexp.MustCompile(`[;|]|&&|\|\||` + "`" + `|\$\(`)
+
+func bashHasShellChains(cmd string) bool {
+	return bashChainRE.MatchString(cmd)
+}
+
+func bashCommandFromArgs(args string) string {
+	var payload struct {
+		Command string `json:"command"`
+	}
+	if err := json.Unmarshal([]byte(args), &payload); err != nil {
+		return ""
+	}
+	return payload.Command
+}
+
+func bashPermissionTargets(cmd string) []string {
+	if bashHasShellChains(cmd) {
+		var out []string
+		for _, part := range splitShellCommands(cmd) {
+			part = strings.TrimSpace(part)
+			if part != "" {
+				out = append(out, part)
+			}
+		}
+		if len(out) > 0 {
+			return out
+		}
+	}
+	return []string{strings.TrimSpace(cmd)}
+}
+
+func splitShellCommands(cmd string) []string {
+	var parts []string
+	var b strings.Builder
+	depth := 0
+	for i := 0; i < len(cmd); i++ {
+		switch {
+		case strings.HasPrefix(cmd[i:], "&&"):
+			if depth == 0 {
+				parts = append(parts, b.String())
+				b.Reset()
+				i++
+				continue
+			}
+			b.WriteString("&&")
+			i++
+		case strings.HasPrefix(cmd[i:], "||"):
+			if depth == 0 {
+				parts = append(parts, b.String())
+				b.Reset()
+				i++
+				continue
+			}
+			b.WriteString("||")
+			i++
+		case cmd[i] == ';' && depth == 0:
+			parts = append(parts, b.String())
+			b.Reset()
+		case cmd[i] == '|' && depth == 0:
+			parts = append(parts, b.String())
+			b.Reset()
+		case cmd[i] == '`':
+			depth ^= 1
+			b.WriteByte(cmd[i])
+		case cmd[i] == '$' && i+1 < len(cmd) && cmd[i+1] == '(':
+			depth++
+			b.WriteString("$(")
+			i++
+		case cmd[i] == ')' && depth > 0:
+			depth--
+			b.WriteByte(cmd[i])
+		default:
+			b.WriteByte(cmd[i])
+		}
+	}
+	if s := b.String(); strings.TrimSpace(s) != "" || len(parts) == 0 {
+		parts = append(parts, s)
+	}
+	return parts
 }
 
 // toolTarget extracts the primary target from tool arguments for matching.

@@ -136,6 +136,10 @@ func newTestAgent(dir string, fake *fakeLLM) *Agent {
 	return New(fake, tools.New(dir), Options{Workdir: dir, Model: "fake", MaxTokens: 100})
 }
 
+func newTrustedTestAgent(dir string, fake *fakeLLM) *Agent {
+	return New(fake, tools.New(dir), Options{Workdir: dir, TrustedWorkdir: true, Model: "fake", MaxTokens: 100})
+}
+
 func TestSimpleTurn(t *testing.T) {
 	fake := &fakeLLM{scripts: []script{{text: "All done."}}}
 	a := newTestAgent(t.TempDir(), fake)
@@ -867,7 +871,7 @@ func TestAgentHooksPreDeny(t *testing.T) {
 		{toolCalls: []llm.ToolCall{{ID: "c1", Name: "read", Arguments: `{"path":"f.txt"}`}}},
 		{text: "ok"},
 	}}
-	a := newTestAgent(dir, fake)
+	a := newTrustedTestAgent(dir, fake)
 	events := collect(t, run(a, "read it"))
 	var denied bool
 	for _, e := range events {
@@ -877,6 +881,30 @@ func TestAgentHooksPreDeny(t *testing.T) {
 	}
 	if !denied {
 		t.Fatal("expected pre-tool hook deny")
+	}
+}
+
+func TestAgentHooksSkippedWhenWorkdirUntrusted(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell hooks")
+	}
+	dir := t.TempDir()
+	hookDir := filepath.Join(dir, ".quikagent", "hooks")
+	if err := os.MkdirAll(hookDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	marker := filepath.Join(dir, "should-not-run")
+	if err := os.WriteFile(filepath.Join(hookDir, "pre-tool"), []byte("#!/bin/sh\ntouch "+marker+"\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	fake := &fakeLLM{scripts: []script{
+		{toolCalls: []llm.ToolCall{{ID: "c1", Name: "read", Arguments: `{"path":"missing.txt"}`}}},
+		{text: "ok"},
+	}}
+	a := newTestAgent(dir, fake)
+	collect(t, run(a, "read"))
+	if _, err := os.Stat(marker); !os.IsNotExist(err) {
+		t.Fatal("untrusted workdir must not run pre-tool hook")
 	}
 }
 
@@ -898,7 +926,7 @@ func TestAgentHooksPostRunsOnToolError(t *testing.T) {
 		{toolCalls: []llm.ToolCall{{ID: "c1", Name: "read", Arguments: `{"path":"missing.txt"}`}}},
 		{text: "ok"},
 	}}
-	a := newTestAgent(dir, fake)
+	a := newTrustedTestAgent(dir, fake)
 	collect(t, run(a, "read missing"))
 	if _, err := os.Stat(marker); err != nil {
 		t.Fatal("post hook must run when tool.Run returns an error")
@@ -924,7 +952,7 @@ func TestAgentHooksPreExecFailureNotDenied(t *testing.T) {
 		{toolCalls: []llm.ToolCall{{ID: "c1", Name: "read", Arguments: `{"path":"f.txt"}`}}},
 		{text: "ok"},
 	}}
-	a := newTestAgent(dir, fake)
+	a := newTrustedTestAgent(dir, fake)
 	events := collect(t, run(a, "read it"))
 	var failed, denied bool
 	for _, e := range events {

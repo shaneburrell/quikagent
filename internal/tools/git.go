@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"quikagent/internal/gitrun"
 	"quikagent/internal/llm"
 )
 
@@ -43,9 +44,9 @@ func (g *gitTool) Run(ctx context.Context, args json.RawMessage) (string, error)
 	case "status":
 		gitArgs = append([]string{"status", "--short", "--branch"}, a.Args...)
 	case "diff":
-		gitArgs = append([]string{"diff"}, a.Args...)
+		gitArgs = append([]string{"diff", "--no-textconv", "--no-ext-diff"}, a.Args...)
 	case "log":
-		gitArgs = append([]string{"log", "--oneline", "-n", "20"}, a.Args...)
+		gitArgs = append([]string{"log", "--oneline", "-n", "20", "--no-textconv"}, a.Args...)
 	default:
 		return "", errInvalidArg("action must be one of: status, diff, log")
 	}
@@ -57,8 +58,7 @@ func (g *gitTool) Run(ctx context.Context, args json.RawMessage) (string, error)
 
 	runCtx, cancel := context.WithTimeout(ctx, gitTimeout)
 	defer cancel()
-	cmd := exec.CommandContext(runCtx, "git", gitArgs...)
-	cmd.Dir = g.workdir
+	cmd := gitrun.Command(runCtx, g.workdir, gitArgs...)
 	var out bytes.Buffer
 	cmd.Stdout = &out
 	cmd.Stderr = &out
