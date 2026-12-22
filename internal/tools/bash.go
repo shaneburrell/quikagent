@@ -47,9 +47,11 @@ func (b *bashTool) Run(ctx context.Context, args json.RawMessage) (string, error
 
 	timeout := bashDefaultTimeout
 	if a.Timeout > 0 {
-		timeout = time.Duration(a.Timeout) * time.Second
-		if timeout > bashMaxTimeout {
+		maxSecs := int(bashMaxTimeout / time.Second)
+		if a.Timeout > maxSecs {
 			timeout = bashMaxTimeout
+		} else {
+			timeout = time.Duration(a.Timeout) * time.Second
 		}
 	}
 	runCtx, cancel := context.WithTimeout(ctx, timeout)

@@ -378,17 +378,49 @@ func applyOneHunk(src string, h patchHunk, trimSpace bool) (string, error) {
 			return "", errHunkNotFound
 		}
 		orig := strings.Join(all[idx:end], "\n")
-		return strings.Replace(src, orig, newBlock, 1), nil
+		next, ok := replaceHunkBlock(src, orig, newBlock)
+		if !ok {
+			return "", errHunkNotFound
+		}
+		return next, nil
 	}
 	oldBlock := strings.Join(oldLines, "\n")
-	n := strings.Count(src, oldBlock)
+	n := countHunkBlock(src, oldBlock)
 	if n == 0 {
 		return "", errHunkNotFound
 	}
 	if n > 1 {
 		return "", errHunkAmbiguous
 	}
-	return strings.Replace(src, oldBlock, newBlock, 1), nil
+	next, ok := replaceHunkBlock(src, oldBlock, newBlock)
+	if !ok {
+		return "", errHunkNotFound
+	}
+	return next, nil
+}
+
+func countHunkBlock(src, block string) int {
+	if n := strings.Count(src, block); n > 0 {
+		return n
+	}
+	if strings.Contains(src, "\r\n") && strings.Contains(block, "\n") {
+		return strings.Count(src, strings.ReplaceAll(block, "\n", "\r\n"))
+	}
+	return 0
+}
+
+func replaceHunkBlock(src, old, new string) (string, bool) {
+	if strings.Contains(src, old) {
+		return strings.Replace(src, old, new, 1), true
+	}
+	if strings.Contains(src, "\r\n") && strings.Contains(old, "\n") {
+		oldCRLF := strings.ReplaceAll(old, "\n", "\r\n")
+		if strings.Contains(src, oldCRLF) {
+			newCRLF := strings.ReplaceAll(new, "\n", "\r\n")
+			return strings.Replace(src, oldCRLF, newCRLF, 1), true
+		}
+	}
+	return src, false
 }
 
 func trailingNL(src string, newLines []string) string {

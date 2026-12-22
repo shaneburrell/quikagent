@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -42,6 +43,7 @@ func postWeb(t *testing.T, srv *Server, ts *httptest.Server, path, body string) 
 }
 
 type fakeAgent struct {
+	mu    sync.Mutex
 	mode  agent.Mode
 	allow agent.AllowFunc
 	run   func(ctx context.Context, text string, ev chan<- agent.Event, allow agent.AllowFunc)
@@ -54,23 +56,41 @@ func (f *fakeAgent) Run(ctx context.Context, userText string, ev chan<- agent.Ev
 		return
 	}
 	defer close(ev)
+	f.mu.Lock()
 	f.msgs = append(f.msgs,
 		llm.Message{Role: llm.RoleUser, Content: userText},
 		llm.Message{Role: llm.RoleAssistant, Content: "hello"},
 	)
+	f.mu.Unlock()
 	ev <- agent.Event{Type: agent.EventText, Text: "hello"}
 	ev <- agent.Event{Type: agent.EventTurnDone, Usage: &llm.Usage{PromptTokens: 1, CompletionTokens: 2}}
 }
-func (f *fakeAgent) Mode() agent.Mode                    { return f.mode }
-func (f *fakeAgent) SetMode(m agent.Mode)                { f.mode = m }
+func (f *fakeAgent) Mode() agent.Mode {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.mode
+}
+func (f *fakeAgent) SetMode(m agent.Mode) {
+	f.mu.Lock()
+	f.mode = m
+	f.mu.Unlock()
+}
 func (f *fakeAgent) SetAllowTool(fn agent.AllowFunc)     { f.allow = fn }
 func (f *fakeAgent) SetOnCompact(fn func([]llm.Message)) {}
 func (f *fakeAgent) SetQuestionAsk(fn tools.AskFunc)     {}
 func (f *fakeAgent) SetTrace(fn agent.TraceFunc)         {}
 func (f *fakeAgent) SetTraceFrontend(name string)        {}
-func (f *fakeAgent) Messages() []llm.Message             { return f.msgs }
-func (f *fakeAgent) LoadHistory(msgs []llm.Message)      { f.msgs = append([]llm.Message(nil), msgs...) }
-func (f *fakeAgent) ResetTodos()                         {}
+func (f *fakeAgent) Messages() []llm.Message {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]llm.Message(nil), f.msgs...)
+}
+func (f *fakeAgent) LoadHistory(msgs []llm.Message) {
+	f.mu.Lock()
+	f.msgs = append([]llm.Message(nil), msgs...)
+	f.mu.Unlock()
+}
+func (f *fakeAgent) ResetTodos() {}
 
 func TestEncodeEvent(t *testing.T) {
 	b, err := EncodeEvent(agent.Event{Type: agent.EventText, Text: "hi"})
@@ -764,4 +784,43 @@ func TestModeWhileBusyOK(t *testing.T) {
 		t.Fatalf("mode = %s", ag.Mode())
 	}
 	close(block)
+}
+
+func TestWebSessionSwitchRace(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	sess, err := session.Create()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := sess.Append(llm.Message{Role: llm.RoleUser, Content: "seed"}); err != nil {
+		t.Fatal(err)
+	}
+	s, ts := startTestServer(t, &fakeAgent{}, sess)
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for range 40 {
+			res, err := http.Get(ts.URL + "/")
+			if err != nil {
+				t.Errorf("GET /: %v", err)
+				return
+			}
+			res.Body.Close()
+			res, err = http.Get(ts.URL + "/api/state")
+			if err != nil {
+				t.Errorf("GET /api/state: %v", err)
+				return
+			}
+			res.Body.Close()
+		}
+	}()
+	for range 20 {
+		res := postWeb(t, s, ts, "/session/new", `{}`)
+		res.Body.Close()
+		if res.StatusCode != http.StatusOK {
+			t.Fatalf("new status = %d", res.StatusCode)
+		}
+	}
+	<-done
 }
