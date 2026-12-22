@@ -12,6 +12,7 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"quikagent/internal/llm"
@@ -27,6 +28,7 @@ type Session struct {
 	path           string
 	messages       []llm.Message
 	SkippedCorrupt int // lines skipped while loading (malformed JSON)
+	mu             sync.Mutex
 }
 
 // Info is a lightweight session listing entry.
@@ -164,6 +166,8 @@ func Latest() (*Session, error) {
 
 // Append adds a message and persists immediately.
 func (s *Session) Append(m llm.Message) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	prev := s.messages
 	s.messages = append(s.messages, m)
 	if err := s.save(); err != nil {
@@ -175,6 +179,8 @@ func (s *Session) Append(m llm.Message) error {
 
 // Replace overwrites the conversation history and persists it.
 func (s *Session) Replace(msgs []llm.Message) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	prev := s.messages
 	s.messages = append([]llm.Message(nil), msgs...)
 	if err := s.save(); err != nil {
@@ -186,6 +192,8 @@ func (s *Session) Replace(msgs []llm.Message) error {
 
 // Messages returns the conversation history.
 func (s *Session) Messages() []llm.Message {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	out := make([]llm.Message, len(s.messages))
 	copy(out, s.messages)
 	return out
@@ -200,6 +208,12 @@ func (s *Session) titlePath() string {
 
 // SetTitle persists a display title next to the JSONL file.
 func (s *Session) SetTitle(title string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.setTitleLocked(title)
+}
+
+func (s *Session) setTitleLocked(title string) error {
 	title = clipPreview(strings.TrimSpace(title))
 	s.Title = title
 	if title == "" {
@@ -211,12 +225,14 @@ func (s *Session) SetTitle(title string) error {
 
 // EnsureTitle sets Title from the first user line if none is stored yet.
 func (s *Session) EnsureTitle() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	if s.Title != "" {
 		return
 	}
 	for _, m := range s.messages {
 		if m.Role == llm.RoleUser && strings.TrimSpace(m.Content) != "" && !strings.HasPrefix(m.Content, "[conversation compacted]") {
-			_ = s.SetTitle(TitleFromPrompt(m.Content))
+			_ = s.setTitleLocked(TitleFromPrompt(m.Content))
 			return
 		}
 	}

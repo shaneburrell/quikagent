@@ -187,6 +187,33 @@ func TestApplyMoveRollbackDestWhenRemoveFails(t *testing.T) {
 	}
 }
 
+func TestApplyPatchCRLFHunk(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "f.txt"), []byte("hello\r\nworld\r\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	patch := strings.Join([]string{
+		"*** Begin Patch",
+		"*** Update File: f.txt",
+		"@@",
+		"-hello",
+		"-world",
+		"+hello",
+		"+there",
+		"*** End Patch",
+	}, "\n")
+	if _, err := runPatch(t, dir, patch); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(filepath.Join(dir, "f.txt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(data), "there") {
+		t.Fatalf("CRLF file was not updated: %q", data)
+	}
+}
+
 func TestApplyPatchAtomic(t *testing.T) {
 	dir := t.TempDir()
 	_ = os.WriteFile(filepath.Join(dir, "keep.txt"), []byte("keep\n"), 0o644)

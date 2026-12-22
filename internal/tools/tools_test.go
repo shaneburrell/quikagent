@@ -80,6 +80,21 @@ func TestBashTimeout(t *testing.T) {
 	}
 }
 
+func TestBashTimeoutOverflowCapsAtMax(t *testing.T) {
+	dir := t.TempDir()
+	r := New(dir)
+	// 9223372037 seconds overflows time.Duration when multiplied by time.Second,
+	// wrapping to a negative duration. The tool must still cap at bashMaxTimeout
+	// instead of treating the command as already expired.
+	out, err := run(t, r, "bash", map[string]any{"command": "sleep 1", "timeout": 9223372037})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(out, "timed out") {
+		t.Fatalf("overflowed timeout expired immediately: %q", out)
+	}
+}
+
 func TestRead(t *testing.T) {
 	dir := t.TempDir()
 	writeFile(t, filepath.Join(dir, "a.txt"), "one\ntwo\nthree\n")

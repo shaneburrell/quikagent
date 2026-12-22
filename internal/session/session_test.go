@@ -3,6 +3,7 @@ package session
 import (
 	"os"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -382,4 +383,31 @@ func TestTitleFromPrompt(t *testing.T) {
 	if got != strings.Repeat("日", 80)+"…" {
 		t.Fatalf("utf8 clip = %q", got)
 	}
+}
+
+func TestSessionConcurrentAppendAndMessages(t *testing.T) {
+	pointDirAt(t)
+	s, err := Create()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		for range 50 {
+			if err := s.Append(llm.Message{Role: llm.RoleUser, Content: "m"}); err != nil {
+				t.Errorf("append: %v", err)
+				return
+			}
+		}
+	}()
+	go func() {
+		defer wg.Done()
+		for range 50 {
+			_ = s.Messages()
+			s.EnsureTitle()
+		}
+	}()
+	wg.Wait()
 }

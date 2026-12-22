@@ -637,8 +637,10 @@ func (s *Server) handleState(w http.ResponseWriter, _ *http.Request) {
 	route := s.lastRoute
 	todos := append([]tools.TodoItem(nil), s.todos...)
 	id := ""
+	var sess *session.Session
 	if s.sess != nil {
 		id = s.sess.ID
+		sess = s.sess
 	}
 	var pending any
 	if s.pending != nil {
@@ -661,8 +663,8 @@ func (s *Server) handleState(w http.ResponseWriter, _ *http.Request) {
 	if s.agent != nil {
 		live = s.agent.Messages()
 	}
-	if len(live) == 0 && s.sess != nil {
-		live = s.sess.Messages()
+	if len(live) == 0 && sess != nil {
+		live = sess.Messages()
 	}
 	for _, m := range live {
 		wm := wireMessage{Role: string(m.Role), Content: m.Content, Name: m.Name}
@@ -742,10 +744,10 @@ func (s *Server) handleIndex(w http.ResponseWriter, _ *http.Request) {
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	id := ""
 	var route string
+	s.mu.Lock()
 	if s.sess != nil {
 		id = s.sess.ID
 	}
-	s.mu.Lock()
 	route = s.lastRoute
 	s.mu.Unlock()
 	page := strings.ReplaceAll(indexHTML, "{{SESSION}}", html.EscapeString(id))
